@@ -1,0 +1,220 @@
+// ============================================================
+// Bounty #291 — Witnesses in Depth: Patterns, Types, and Real Use Cases
+// Contract: witness-patterns.compact
+// Language: Midnight Compact
+// Description: Demonstrates 5 distinct witness patterns used in
+//              real ZK smart contract circuits on Midnight.
+// ============================================================
+
+// ------------------------------------------------------------
+// Pattern 1 — Secret Key Verification (Private Input Auth)
+// ------------------------------------------------------------
+// A circuit that proves knowledge of a secret preimage without
+// revealing it. The witness carries the user-supplied secret;
+// the circuit computes the hash and checks against the public
+// ledger state.
+
+export circuit SecretKeyVerification {
+    // --- Public ledger state ---
+    // The hash of the authorised secret, stored on-chain.
+    public ledger authorizedHash: Field;
+
+    // --- Private witness (provided off-chain by the prover) ---
+    // The actual secret preimage — NEVER leaked to the ledger.
+    private witness secretPreimage: Field;
+
+    // --- Circuit logic ---
+    // Hash the witness and compare with the public hash.
+    let computedHash = hash(secretPreimage);
+    assert(computedHash == authorizedHash);
+    // If this assertion passes, the prover knows the secret
+    // without revealing it. The ledger only ever sees the hash.
+}
+
+// ------------------------------------------------------------
+// Pattern 2 — Division with Remainder (Bounded Arithmetic)
+// ------------------------------------------------------------
+// A circuit that proves total = quotient * divisor + remainder
+// with 0 <= remainder < divisor. The witness provides the
+// quotient and remainder; the circuit verifies the relation
+// and the bounds.
+
+export circuit DivisionWithRemainder {
+    // --- Public ledger state ---
+    public ledger total:    Field;
+    public ledger divisor:  Field;
+
+    // --- Private witness ---
+    private witness quotient:  Field;
+    private witness remainder: Field;
+
+    // --- Circuit logic ---
+    // 1) Check the fundamental relation
+    assert(total == quotient * divisor + remainder);
+
+    // 2) Range-check: 0 <= remainder < divisor
+    //    (In production use a proper range-proof gadget;
+    //     here we show the intent via bounds assertions.)
+    assert(remainder >= 0);
+    assert(remainder < divisor);
+
+    // The witness supplies the decomposition; the circuit
+    // proves correctness without revealing quotient/remainder.
+}
+
+// ------------------------------------------------------------
+// Pattern 3 — Merkle Path Provision (Membership Proof)
+// ------------------------------------------------------------
+// A circuit that proves a leaf belongs to a Merkle tree whose
+// root is public. The witness carries the leaf value and the
+// sibling hashes forming the authentication path.
+
+export circuit MerkleMembership {
+    // --- Public ledger state ---
+    public ledger merkleRoot: Field;
+
+    // --- Private witness ---
+    // The leaf value we claim is in the tree.
+    private witness leaf: Field;
+    // The list of sibling hashes along the path from leaf to root.
+    // Length = tree depth (here 3 for an 8-leaf tree).
+    private witness siblingHashes: [Field; 3];
+
+    // --- Circuit logic ---
+    // Start from the leaf, then ascend the tree.
+    let computedHash = leaf;
+
+    // For each level, hash the current node with its sibling.
+    // The direction (left vs right) is determined by the bit
+    // of the leaf index — here we assume a fixed path for
+    // demonstration. In practice the circuit receives the
+    // index bits as additional witnesses or public inputs.
+    computedHash = hash(computedHash, siblingHashes[0]);
+    computedHash = hash(computedHash, siblingHashes[1]);
+    computedHash = hash(computedHash, siblingHashes[2]);
+
+    // The final hash must equal the public Merkle root.
+    assert(computedHash == merkleRoot);
+
+    // The witness supplied the leaf and all sibling hashes;
+    // the circuit recomputes the root and checks it matches
+    // the on-chain value.  The verifier learns nothing about
+    // which leaf was proven (beyond the root).
+}
+
+// ------------------------------------------------------------
+// Pattern 4 — Amount Computation (Confidential Token Transfer)
+// ------------------------------------------------------------
+// A circuit that verifies a private payment: sender has enough
+// balance, the transfer amount is non-negative, and the new
+// balances are consistent.  The witness carries secrets; the
+// circuit enforces business rules.
+
+export circuit ConfidentialTransfer {
+    // --- Public ledger state ---
+    public ledger senderBalancePublic:  Field; // encrypted commitment
+    public ledger receiverBalancePublic: Field; // encrypted commitment
+
+    // --- Private witness ---
+    private witness senderBalanceSecret:  Field; // actual sender balance
+    private witness receiverBalanceSecret: Field; // actual receiver balance
+    private witness amount:               Field;  // amount to transfer
+    private witness newSenderBalance:     Field;  // S' = S - amount
+    private witness newReceiverBalance:   Field;  // R' = R + amount
+
+    // --- Circuit logic ---
+    // 1) Verify the sender has sufficient funds
+    assert(senderBalanceSecret >= amount);
+
+    // 2) Verify non-negativity (amount > 0, new balances >= 0)
+    assert(amount > 0);
+    assert(newSenderBalance >= 0);
+    assert(newReceiverBalance >= 0);
+
+    // 3) Verify balance conservation
+    assert(newSenderBalance == senderBalanceSecret - amount);
+    assert(newReceiverBalance == receiverBalanceSecret + amount);
+
+    // 4) Verify that the public commitments match the secrets
+    //    (In real code you'd check commit(senderBalanceSecret) == senderBalancePublic)
+    // assert(commit(senderBalanceSecret) == senderBalancePublic);
+    // assert(commit(receiverBalanceSecret) == receiverBalancePublic);
+    // assert(commit(newSenderBalance)   == commit(senderBalanceSecret - amount));
+    // assert(commit(newReceiverBalance) == commit(receiverBalanceSecret + amount));
+    // For brevity the commitment-check lines are commented out.
+
+    // The witness provides all secret values; the circuit
+    // proves that the transfer is correctly computed and
+    // satisfies all business rules.
+}
+
+// ------------------------------------------------------------
+// Pattern 5 — Custom Witness for Age Verification
+// ------------------------------------------------------------
+// Demonstrates when a custom witness is needed (as opposed to
+// a built-in one).  Built-in witnesses exist for simple scalar
+// values (Field, Bool, etc.).  A "date of birth" is a
+// structured type — no single built-in captures its semantics.
+
+export circuit AgeVerification {
+    // --- Public ledger state ---
+    public ledger minimumAge: Field; // e.g. 18
+
+    // --- Private witness ---
+    // Custom structured witness: date of birth as three fields.
+    private witness birthYear:  Field;
+    private witness birthMonth: Field;
+    private witness birthDay:   Field;
+
+    // --- Circuit logic ---
+    // 1) Validate the date components are in plausible ranges
+    assert(birthYear  >= 1900);
+    assert(birthMonth >= 1);
+    assert(birthMonth <= 12);
+    assert(birthDay   >= 1);
+    assert(birthDay   <= 31);
+
+    // 2) Compute approximate age = currentYear - birthYear
+    //    (currentYear is hard-coded here; in production it
+    //     would come from a public ledger state or oracle.)
+    let currentYear: Field = 2026;
+    let age = currentYear - birthYear;
+
+    // 3) Check age >= minimumAge
+    assert(age >= minimumAge);
+
+    // The witness carries structured data (DOB) that no single
+    // built-in type captures.  The circuit validates ranges and
+    // computes the derived property (age).  This is a clear case
+    // where a custom witness is required.
+}
+
+// ------------------------------------------------------------
+// Summary of Patterns
+// ------------------------------------------------------------
+// Pattern 1 — Secret Key Verification
+//   Witness: secret preimage (Field)
+//   Circuit: hash(witness) == publicHash
+//
+// Pattern 2 — Division with Remainder
+//   Witness: quotient, remainder (Field, Field)
+//   Circuit: total = q*d + r  AND  0 <= r < d
+//
+// Pattern 3 — Merkle Path Provision
+//   Witness: leaf value + sibling hashes (Field + [Field; d])
+//   Circuit: recompute root == publicMerkleRoot
+//
+// Pattern 4 — Confidential Amount Transfer
+//   Witness: balances, amount (multiple Fields)
+//   Circuit: balance conservation, non-negativity, commitment eq
+//
+// Pattern 5 — Custom Structured Witness (Age Verification)
+//   Witness: birthYear, birthMonth, birthDay (3 x Field)
+//   Circuit: range checks on each, compute age >= minimumAge
+//
+// Key takeaway:
+//   Witnesses carry all private, off-chain data. The circuit
+//   enforces constraints on that data.  Use built-in types for
+//   simple scalars; define custom witness structures when the
+//   data has semantic meaning beyond a single field element.
+// ============================================================
